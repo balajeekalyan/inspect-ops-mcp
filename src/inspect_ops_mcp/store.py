@@ -23,7 +23,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from inspect_ai.log import list_eval_logs
@@ -124,7 +123,8 @@ class RunStore:
             return f
         if ref.startswith(("s3://", "gs://", "az://")):
             return ref
-        path = Path(url2pathname(urlparse(ref).path)) if ref.startswith("file://") else Path(ref).expanduser()
+        # Inspect writes Windows log URIs as file://C:/..., so the drive lands in the netloc: keep both parts.
+        path = Path(url2pathname(ref.removeprefix("file://"))) if ref.startswith("file://") else Path(ref).expanduser()
         if not path.exists():
             raise KeyError(f"{ref!r} is neither a run id nor an existing log file")
         path = path.resolve()

@@ -130,6 +130,14 @@ The tests need no API keys or network. The package registers an offline `toy/<na
 - Cost estimates need one finished run of the task first; until then the gate falls back to the sample-count threshold. A cheap `limit=5` smoke run gives the estimator its baseline.
 - `rerun_failed(run_id)` (via Inspect's `eval-retry`) and progress notifications are natural follow-ups.
 
+## Releasing
+
+Releases are published to PyPI by `.github/workflows/publish.yml` when a `v*` tag is pushed. The workflow runs the test suite, checks that the tag matches the version in `pyproject.toml` and `server.json`, builds, and uploads with [trusted publishing](https://docs.pypi.org/trusted-publishers/) (no API token).
+
+One-time setup: on pypi.org, add a pending trusted publisher for project `inspect-ops-mcp` with owner `balajeekalyan`, repository `inspect-ops-mcp`, workflow `publish.yml` and environment `pypi`. In the GitHub repo settings, create an environment named `pypi` (optionally with required reviewers, so every release waits for your approval).
+
+To release: bump the version in `pyproject.toml` and `server.json`, add a `CHANGELOG.md` entry, commit, then `git tag -a vX.Y.Z -m vX.Y.Z && git push origin main vX.Y.Z`.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
