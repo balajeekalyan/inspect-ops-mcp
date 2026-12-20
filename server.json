@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.balajeekalyan/inspect-ops-mcp",
+  "title": "Inspect Ops",
+  "description": "Launch, monitor, compare and debug Inspect AI evals through typed, auditable tools.",
+  "repository": {
+    "url": "https://github.com/balajeekalyan/inspect-ops-mcp",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "inspect-ops-mcp",
+      "version": "0.1.0",
+      "runtimeHint": "uvx",
+      "transport": { "type": "stdio" },
+      "environmentVariables": [
+        { "name": "INSPECT_OPS_TASK_PATHS", "description": "Task directories (':'-separated, ';' on Windows). The first is the launch working directory.", "isRequired": true },
+        { "name": "INSPECT_OPS_MODEL_COSTS", "description": "Path to a model price file in Inspect's --model-cost-config format. Enables cost estimates." },
+        { "name": "INSPECT_OPS_TASK_PACKAGES", "description": "Comma-separated packages whose registered tasks are listed, e.g. inspect_evals." },
+        { "name": "INSPECT_OPS_HOME", "description": "Where run records, logs and audit.jsonl are kept.", "default": "~/.inspect-ops" },
+        { "name": "INSPECT_OPS_CONFIRM_ABOVE_USD", "description": "Launches estimated above this need human confirmation.", "default": "10" },
+        { "name": "INSPECT_OPS_MAX_USD", "description": "Hard cost cap. Launches estimated above it are refused." },
+        { "name": "ANTHROPIC_API_KEY", "description": "API key for whichever model provider your evals use (any Inspect provider works).", "isSecret": true }
+      ]
+    }
+  ]
+}

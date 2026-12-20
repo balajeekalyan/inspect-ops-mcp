@@ -1,5 +1,7 @@
 # inspect-ops-mcp
 
+<!-- mcp-name: io.github.balajeekalyan/inspect-ops-mcp -->
+
 An MCP server that lets a research agent, or a researcher working in Claude, **launch, monitor, compare and debug [Inspect AI](https://inspect.aisi.org.uk/) evals** through typed, auditable tools. You no longer have to drive `inspect eval` through a shell and babysit it.
 
 It wraps Inspect only (this is the MVP). Harbor support is planned for v2.
@@ -127,3 +129,7 @@ The tests need no API keys or network. The package registers an offline `toy/<na
 - Native **MCP Tasks** once the SDK ships a server runtime for them.
 - Cost estimates need one finished run of the task first; until then the gate falls back to the sample-count threshold. A cheap `limit=5` smoke run gives the estimator its baseline.
 - `rerun_failed(run_id)` (via Inspect's `eval-retry`) and progress notifications are natural follow-ups.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

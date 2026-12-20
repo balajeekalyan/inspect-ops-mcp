@@ -4,6 +4,16 @@ version = "0.1.0"
 description = "MCP server to launch, monitor, and compare Inspect AI evals"
 readme = "README.md"
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Balajee K" }]
+keywords = ["mcp", "inspect-ai", "evals", "llm", "model-context-protocol"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     # Uses private Inspect APIs (see src/inspect_ops_mcp/_compat.py): raise the upper bound only after
     # the test suite passes on the newer version.
@@ -11,6 +21,11 @@ dependencies = [
     "mcp>=2.4,<3",
     "numpy>=1.26",
 ]
+
+[project.urls]
+Homepage = "https://github.com/balajeekalyan/inspect-ops-mcp"
+Issues = "https://github.com/balajeekalyan/inspect-ops-mcp/issues"
+Changelog = "https://github.com/balajeekalyan/inspect-ops-mcp/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "anyio>=4"]
