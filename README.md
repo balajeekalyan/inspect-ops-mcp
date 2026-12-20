@@ -1,0 +1,129 @@
+# inspect-ops-mcp
+
+An MCP server that lets a research agent, or a researcher working in Claude, **launch, monitor, compare and debug [Inspect AI](https://inspect.aisi.org.uk/) evals** through typed, auditable tools. You no longer have to drive `inspect eval` through a shell and babysit it.
+
+It wraps Inspect only (this is the MVP). Harbor support is planned for v2.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `list_tasks(filter?)` | Lists the tasks in `INSPECT_OPS_TASK_PATHS` and in any registered packages (e.g. `inspect_evals`). |
+| `describe_task(task, task_args?)` | Reports the task's sample count, solver, scorer, sandbox, limits and default epochs. |
+| `start_eval(task, model, scaffold?, epochs?, limit?, sandbox?, task_args?, model_args?, max_samples?, confirm?)` | Runs a cost gate, then launches `inspect eval` in the background. Returns a task handle. |
+| `get_status(run_id)` | Reports status (`working` / `completed` / `failed` / `cancelled`), sample progress and the log path. |
+| `list_runs(limit?)` | Lists recent runs, newest first. |
+| `cancel_eval(run_id)` | Interrupts the run (like Ctrl+C) so Inspect can write a `cancelled` log that keeps completed samples. Escalates to SIGTERM, then SIGKILL (on Windows: a forced kill of the process tree). |
+| `get_results(run, offset?, limit?, only_errors?, sort_by?)` | Returns metrics, totals, and per-sample scores, tokens and cost (paged). Works on in-progress runs. 🖥 |
+| `compare_runs(a, b, score?, confidence?, n_resamples?, top_k?)` | Paired per-sample deltas with a bootstrap CI, a permutation p-value, and the biggest regressions and improvements. 🖥 |
+| `get_sample_transcript(run, sample_id, epoch?)` | Returns messages, tool calls, scores with explanations, errors and limits for one sample. |
+
+`run` / `a` / `b` accept either a run id from `start_eval` **or the path/URI of an existing Inspect log**, so you can compare against old baselines too. Local logs must be under `INSPECT_OPS_HOME`, a task path or `INSPECT_OPS_LOG_PATHS`. `s3://`, `gs://` and `az://` URIs are read with the server's own credentials.
+
+Task and `scaffold` specs that name a file must be inside `INSPECT_OPS_TASK_PATHS`, because loading them runs their code. Registry names such as `inspect_evals/gsm8k` are allowed.
+
+🖥 = bound to an [MCP Apps](https://modelcontextprotocol.io/specification/draft/extensions/apps) dashboard (`ui://inspect-ops/dashboard.html`). Hosts that support Apps render the result as an interactive dashboard; everyone else gets the same data as structured JSON.
+
+## Install and connect
+
+```bash
+uv pip install -e .            # or: pip install -e .
+
+# Claude Code
+claude mcp add inspect-ops \
+  -e INSPECT_OPS_TASK_PATHS=/path/to/your/evals \
+  -e INSPECT_OPS_MODEL_COSTS=/path/to/model-costs.yaml \
+  -- inspect-ops-mcp
+```
+
+Claude Desktop / other clients:
+
+```json
+{
+  "mcpServers": {
+    "inspect-ops": {
+      "command": "inspect-ops-mcp",
+      "env": {
+        "INSPECT_OPS_TASK_PATHS": "/path/to/your/evals",
+        "INSPECT_OPS_MODEL_COSTS": "/path/to/model-costs.yaml",
+        "ANTHROPIC_API_KEY": "..."
+      }
+    }
+  }
+}
+```
+
+`inspect-ops-mcp --transport streamable-http --port 8765` serves over HTTP instead of stdio.
+
+Model API keys and sandbox setup (Docker, or the Modal and Daytona sandbox plugins) are ordinary Inspect configuration. The server simply runs `inspect eval` with your environment.
+
+## Configuration (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `INSPECT_OPS_HOME` | `~/.inspect-ops` | Run records, logs and `audit.jsonl`. |
+| `INSPECT_OPS_TASK_PATHS` | cwd | Task directories, separated by `:` (`;` on Windows). The first one is also the working directory for launches. |
+| `INSPECT_OPS_TASK_PACKAGES` | — | Comma-separated packages whose registered tasks are listed, e.g. `inspect_evals`. |
+| `INSPECT_OPS_MODEL_COSTS` | — | Prices in Inspect's `--model-cost-config` format (below). Enables cost reporting and estimates. |
+| `INSPECT_OPS_CONFIRM_ABOVE_USD` | `10` | Launches estimated above this need human confirmation. |
+| `INSPECT_OPS_CONFIRM_ABOVE_SAMPLES` | `200` | If cost can't be estimated, launches with more sample-epochs than this need confirmation. |
+| `INSPECT_OPS_MAX_USD` | — | Hard cap. Launches estimated above it are refused. When the cost can't be estimated, every launch needs human confirmation, whatever its size. |
+| `INSPECT_OPS_REQUIRE_ELICITATION` | on | Only a human answer to an elicitation can approve a gated launch. Set to `0` to allow the `confirm=true` fallback for clients without elicitation support. |
+| `INSPECT_OPS_LOG_PATHS` | — | Extra directories (separated like `INSPECT_OPS_TASK_PATHS`) whose `.eval`/`.json` logs the results tools may read. `INSPECT_OPS_HOME` and the task paths are always allowed. |
+
+Inspect does not ship prices, so supply them:
+
+```yaml
+# model-costs.yaml — $ per million tokens
+anthropic/claude-sonnet-4-5: {input: 3.0, output: 15.0, input_cache_write: 3.75, input_cache_read: 0.30}
+```
+
+## The cost gate
+
+Before launching, `start_eval` loads the task in a short-lived subprocess to count samples. It then multiplies by epochs (and `limit`). Tokens per sample-epoch come from the newest finished run of the same task, preferring the same model. The price comes from your cost file. If the estimate is above `INSPECT_OPS_CONFIRM_ABOVE_USD` (or there is no estimate and the run is large), the server asks:
+
+> Launch toy_tasks.py@toy_qa on anthropic/claude-sonnet-4-5? This will cost about $340.00 across 500 samples x 1 epochs = 500 sample-epochs. Proceed?
+
+- **Clients with elicitation** get a confirmation form. The question goes over whichever transport the connection negotiated: a mid-call `elicitation/create` on protocol ≤ 2025-11-25, or an `InputRequiredResult` round trip on 2026-07-28. Both are tested.
+- **Clients without elicitation** get `status: "confirmation_required"` with the estimate. By default that is final: the agent can't approve its own spending. If you set `INSPECT_OPS_REQUIRE_ELICITATION=0`, the agent may show the estimate to the user and call again with `confirm=true`. Nothing checks that the user really agreed, so only do this with an agent you trust.
+
+Every launch, decline and refusal is appended to `$INSPECT_OPS_HOME/audit.jsonl`. Each entry records the full command, the estimate and how the launch was approved (`not_required`, `elicitation` or `confirm_flag`).
+
+## How runs work
+
+Each launch gets `$INSPECT_OPS_HOME/runs/<run_id>/` containing `meta.json`, `logs/` (Inspect's `--log-dir`), `output.txt` and `exit.json`. A small supervisor process runs `inspect eval` in its own process group and records the exit code. That means:
+
+- Runs **survive MCP server restarts**. Status is rebuilt from disk and the Inspect log.
+- `inspect view --log-dir ~/.inspect-ops/runs/<run_id>/logs` works as usual.
+- Cancelling signals the whole process group, so sandbox cleanup runs.
+
+**About "returns a Task":** the Python MCP SDK (2.4) has the wire types for MCP Tasks but no server runtime for them. `start_eval` therefore returns a handle shaped like an MCP Task (`taskId`, `status`, `statusMessage`, `createdAt`, `lastUpdatedAt`, `pollInterval`), and `get_status` / `cancel_eval` play the roles of `tasks/get` / `tasks/cancel`. Moving to native Tasks later only changes the transport. The state model already matches.
+
+## Statistics in `compare_runs`
+
+- The unit of analysis is the **sample**. Scores are averaged over epochs within each sample, then paired by sample id. This avoids pseudo-replication from treating epochs as independent.
+- The delta is `mean(b − a)` over shared samples.
+- The CI is a percentile bootstrap that resamples samples (10k resamples by default).
+- The p-value comes from a two-sided paired sign-flip permutation test.
+- Non-numeric scores (`C`/`I`/`P`) are converted with Inspect's `value_to_float`. Dict-valued scores become `scorer.key`.
+- Samples that errored are excluded.
+- Warnings flag: different tasks, incomplete runs, unmatched samples, and n < 30.
+
+## Development
+
+```bash
+uv pip install -e '.[dev]'
+pytest            # 21 tests, ~4 min; launches real `inspect eval` subprocesses
+```
+
+The tests need no API keys or network. The package registers an offline `toy/<name>` model with Inspect: it answers with fixed text, reports deterministic token usage, and takes `-M delay=0.3` for slow runs. `examples/toy_tasks.py` uses it. Run `start_eval(task="toy_tasks.py@toy_qa", model="toy/a")` for a free dry run of the whole loop.
+
+## Limitations / next
+
+- **Inspect version pin**: the server uses a few private Inspect APIs, all in `src/inspect_ops_mcp/_compat.py`, so `pyproject.toml` pins `inspect-ai` to tested versions (`<=0.3.298`). To upgrade, raise the pin and run the tests.
+
+- **Harbor** (v2): add a second backend behind the same tools, using the Harbor CLI and task format.
+- **Dashboard**: verified against a simulated MCP Apps host (handshake plus a tool-result notification, light and dark). Not yet tested in a production host.
+- Native **MCP Tasks** once the SDK ships a server runtime for them.
+- Cost estimates need one finished run of the task first; until then the gate falls back to the sample-count threshold. A cheap `limit=5` smoke run gives the estimator its baseline.
+- `rerun_failed(run_id)` (via Inspect's `eval-retry`) and progress notifications are natural follow-ups.

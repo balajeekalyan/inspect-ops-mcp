@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inspect eval dashboard</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e3e3e6; --card: #f7f7f8;
+    --good: #1a7f45; --bad: #c0362c; --accent: #3a5ccc; --bar: #a9b8ea;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1b1b1d; --fg: #ececef; --muted: #9a9aa2; --line: #333338; --card: #242427;
+            --good: #4cc27d; --bad: #f06a5f; --accent: #8ea6ff; --bar: #4a5a92; }
+  }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); }
+  h1 { font-size: 16px; margin: 0 0 2px; }
+  .sub { color: var(--muted); font-size: 12px; margin-bottom: 14px; word-break: break-all; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-bottom: 14px; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .tile .k { color: var(--muted); font-size: 12px; }
+  .tile .v { font-size: 20px; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .tile .v.sm { font-size: 15px; padding-top: 4px; }
+  .good { color: var(--good); } .bad { color: var(--bad); }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; cursor: pointer; user-select: none; }
+  td.num, th.num { text-align: right; }
+  .section { margin: 16px 0 6px; font-weight: 600; }
+  .warn { background: var(--card); border-left: 3px solid var(--bad); padding: 6px 10px; margin: 6px 0; font-size: 13px; }
+  svg text { fill: var(--muted); font-size: 11px; }
+  .empty { color: var(--muted); padding: 40px 0; text-align: center; }
+  .scroll { max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+</style>
+</head>
+<body>
+<div id="root"><div class="empty">Waiting for eval results…</div></div>
+<script>
+(() => {
+  // ---- MCP Apps (ext-apps) host bridge: JSON-RPC 2.0 over postMessage -------------------
+  let nextId = 1;
+  const pending = new Map();
+  const send = (msg) => window.parent.postMessage({ jsonrpc: "2.0", ...msg }, "*");
+  const request = (method, params) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    send({ id, method, params });
+  });
+
+  window.addEventListener("message", (ev) => {
+    const m = ev.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.id !== undefined && pending.has(m.id) && (m.result !== undefined || m.error !== undefined)) {
+      const p = pending.get(m.id); pending.delete(m.id);
+      m.error ? p.reject(m.error) : p.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-result") render(m.params);
+    else if (m.method === "ui/notifications/host-context-changed") applyTheme(m.params);
+    else if (m.method === "ui/resource-teardown" && m.id !== undefined) send({ id: m.id, result: {} });
+  });
+
+  function applyTheme(ctx) {
+    if (ctx && ctx.theme) document.documentElement.style.colorScheme = ctx.theme;
+  }
+
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "inspect-ops-dashboard", version: "0.1.0" },
+    appCapabilities: {},
+  }).then((res) => {
+    applyTheme(res && res.hostContext);
+    send({ method: "ui/notifications/initialized", params: {} });
+  }).catch(() => send({ method: "ui/notifications/initialized", params: {} }));
+
+  // Also allow a plain postMessage of the data (useful when previewing the file directly).
+  window.renderInspectOps = (data) => render({ structuredContent: data });
+
+  // ---- rendering ---------------------------------------------------------------------------
+  const root = document.getElementById("root");
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const fmt = (v, d = 3) => v == null || Number.isNaN(v) ? "–" : typeof v === "number" ? (Math.abs(v) >= 1000 ? v.toLocaleString() : (+v.toFixed(d)).toString()) : esc(v);
+  const signed = (v, d = 3) => v == null ? "–" : (v > 0 ? "+" : "") + v.toFixed(d);
+  const money = (v) => v == null ? "–" : "$" + (v < 1 ? v.toFixed(4) : v.toFixed(2));
+  const tile = (k, v, cls = "") => `<div class="tile"><div class="k">${esc(k)}</div><div class="v ${cls}">${v}</div></div>`;
+
+  function payload(params) {
+    if (!params) return null;
+    if (params.structuredContent) {
+      const sc = params.structuredContent;
+      return sc.result && !sc.kind ? sc.result : sc;   // unwrap SDK result wrapper
+    }
+    const text = (params.content || []).find((c) => c.type === "text");
+    try { return text ? JSON.parse(text.text) : null; } catch { return null; }
+  }
+
+  function render(params) {
+    const d = payload(params);
+    if (!d) { root.innerHTML = `<div class="empty">No structured result to show.</div>`; return; }
+    if (params && params.isError) { root.innerHTML = `<div class="warn">${esc(JSON.stringify(d))}</div>`; return; }
+    root.innerHTML = d.kind === "comparison" ? comparison(d) : results(d);
+    wireSort();
+  }
+
+  function results(d) {
+    const keys = d.score_keys || [];
+    const primary = keys[0];
+    const t = d.totals || {};
+    let tiles = "";
+    for (const [scorer, ms] of Object.entries(d.metrics || {}))
+      for (const [name, v] of Object.entries(ms)) tiles += tile(`${scorer} · ${name}`, fmt(v));
+    tiles += tile("samples", fmt(t.samples)) + tile("errors", fmt(t.errors), t.errors ? "bad" : "");
+    tiles += tile("tokens", fmt(t.total_tokens)) + tile("cost", money(t.cost_usd));
+    const scores = (d.samples || []).map((s) => s.scores[primary]).filter((v) => v != null);
+    const rows = (d.samples || []).map((s) => `<tr>
+        <td>${esc(s.id)}</td><td class="num">${s.epoch}</td>
+        ${keys.map((k) => `<td class="num">${fmt(s.scores[k])}</td>`).join("")}
+        <td class="num">${fmt(s.total_tokens)}</td><td class="num">${money(s.cost_usd)}</td>
+        <td class="bad">${esc(s.error ? s.error.slice(0, 80) : (s.limit ? "limit: " + (s.limit.type || "") : ""))}</td></tr>`).join("");
+    const page = d.page || {};
+    return `<h1>${esc(d.task)} · ${esc(d.model)}</h1>
+      <div class="sub">status: ${esc(d.status)} · ${esc(d.ref)}</div>
+      ${d.error ? `<div class="warn">${esc(d.error)}</div>` : ""}
+      <div class="tiles">${tiles}</div>
+      ${scores.length ? `<div class="section">Distribution of ${esc(primary)} (this page)</div>${histogram(scores)}` : ""}
+      <div class="section">Samples ${page.total != null ? `(${page.offset + 1}–${Math.min(page.offset + page.limit, page.total)} of ${page.total})` : ""}</div>
+      <div class="scroll"><table class="sortable"><thead><tr><th>id</th><th class="num">epoch</th>
+        ${keys.map((k) => `<th class="num">${esc(k)}</th>`).join("")}
+        <th class="num">tokens</th><th class="num">cost</th><th>error / limit</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+
+  function histogram(values, bins = 10) {
+    const lo = Math.min(...values), hi = Math.max(...values);
+    const span = hi - lo || 1, counts = new Array(bins).fill(0);
+    for (const v of values) counts[Math.min(bins - 1, Math.floor(((v - lo) / span) * bins))]++;
+    const max = Math.max(...counts), W = 520, H = 90, bw = W / bins;
+    const bars = counts.map((c, i) => {
+      const h = max ? (c / max) * (H - 16) : 0;
+      return `<rect x="${i * bw + 1}" y="${H - 14 - h}" width="${bw - 2}" height="${h}" rx="2" fill="var(--bar)"><title>${c}</title></rect>`;
+    }).join("");
+    return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="score histogram">${bars}
+      <text x="0" y="${H - 2}">${fmt(lo)}</text><text x="${W}" y="${H - 2}" text-anchor="end">${fmt(hi)}</text></svg>`;
+  }
+
+  function ciPlot(d) {
+    const [lo, hi] = d.ci, ext = Math.max(Math.abs(lo), Math.abs(hi), Math.abs(d.delta), 1e-9) * 1.2;
+    const W = 520, H = 44, x = (v) => W / 2 + (v / ext) * (W / 2 - 10);
+    const col = d.significant ? (d.delta > 0 ? "var(--good)" : "var(--bad)") : "var(--muted)";
+    return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="delta with confidence interval">
+      <line x1="${x(0)}" x2="${x(0)}" y1="4" y2="${H - 14}" stroke="var(--line)" stroke-width="2"/>
+      <line x1="${x(lo)}" x2="${x(hi)}" y1="16" y2="16" stroke="${col}" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="${x(d.delta)}" cy="16" r="5" fill="${col}"/>
+      <text x="${x(0)}" y="${H - 2}" text-anchor="middle">0</text>
+      <text x="10" y="${H - 2}">a better</text><text x="${W - 10}" y="${H - 2}" text-anchor="end">b better</text></svg>`;
+  }
+
+  function comparison(d) {
+    const cls = d.significant ? (d.delta > 0 ? "good" : "bad") : "";
+    const list = (items) => items.length ? `<table><tbody>${items.map((r) =>
+      `<tr><td>${esc(r.id)}</td><td class="num ${r.delta > 0 ? "good" : "bad"}">${signed(r.delta)}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="sub">none</div>`;
+    return `<h1>Compare on ${esc(d.score)}: b − a</h1>
+      <div class="sub">a: ${esc(d.a.model)} · ${esc(d.a.ref)}<br>b: ${esc(d.b.model)} · ${esc(d.b.ref)}</div>
+      ${(d.warnings || []).map((w) => `<div class="warn">${esc(w)}</div>`).join("")}
+      <div class="tiles">
+        ${tile("mean a", fmt(d.a.mean))}${tile("mean b", fmt(d.b.mean))}
+        ${tile("delta (b − a)", signed(d.delta), cls)}
+        ${tile(`${Math.round(d.confidence * 100)}% CI`, `[${signed(d.ci[0])}, ${signed(d.ci[1])}]`, cls + " sm")}
+        ${tile("p-value", fmt(d.p_value, 4))}${tile("paired samples", fmt(d.n_paired))}
+        ${tile("b better / a better / tie", `${d.b_better} / ${d.a_better} / ${d.ties}`, "sm")}
+      </div>
+      ${ciPlot(d)}
+      <div class="tiles" style="margin-top:12px">
+        <div><div class="section">Biggest regressions</div>${list(d.biggest_regressions || [])}</div>
+        <div><div class="section">Biggest improvements</div>${list(d.biggest_improvements || [])}</div>
+      </div>
+      <div class="sub">${esc(d.method)}</div>`;
+  }
+
+  function wireSort() {
+    for (const table of document.querySelectorAll("table.sortable")) {
+      table.querySelectorAll("th").forEach((th, col) => {
+        let asc = true;
+        th.onclick = () => {
+          const body = table.tBodies[0];
+          const rows = [...body.rows];
+          const val = (r) => { const t = r.cells[col].textContent.replace(/[$,]/g, ""); const n = parseFloat(t); return Number.isNaN(n) ? t : n; };
+          rows.sort((x, y) => { const a = val(x), b = val(y); return (a > b ? 1 : a < b ? -1 : 0) * (asc ? 1 : -1); });
+          asc = !asc; rows.forEach((r) => body.appendChild(r));
+        };
+      });
+    }
+  }
+})();
+</script>
+</body>
+</html>
