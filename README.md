@@ -26,17 +26,45 @@ Task and `scaffold` specs that name a file must be inside `INSPECT_OPS_TASK_PATH
 
 🖥 = bound to an [MCP Apps](https://modelcontextprotocol.io/specification/draft/extensions/apps) dashboard (`ui://inspect-ops/dashboard.html`). Hosts that support Apps render the result as an interactive dashboard; everyone else gets the same data as structured JSON.
 
-## Install and connect
+## Install
+
+Evals run in the **same Python environment as the server**. Anything your tasks import, and the SDK for your model provider (e.g. `anthropic` or `openai`), must be installed there too. Requires Python 3.11+.
+
+**Option 1: install it alongside your evals (recommended).** In the virtual environment you already use for them:
 
 ```bash
-uv pip install -e .            # or: pip install -e .
+pip install inspect-ops-mcp    # or: uv pip install inspect-ops-mcp
+```
 
-# Claude Code
+**Option 2: run it with `uvx`.** This needs no install, but `uvx` uses an isolated environment, so a plain `uvx inspect-ops-mcp` can't see your packages. Add each one with `--with`:
+
+```bash
+uvx --with anthropic --with inspect-evals inspect-ops-mcp
+```
+
+Use `--with-requirements requirements.txt` for a longer list, or `--with-editable /path/to/project` for a local package.
+
+## Connect
+
+Claude Code:
+
+```bash
+# Option 1: installed in your evals environment
 claude mcp add inspect-ops \
   -e INSPECT_OPS_TASK_PATHS=/path/to/your/evals \
   -e INSPECT_OPS_MODEL_COSTS=/path/to/model-costs.yaml \
-  -- inspect-ops-mcp
+  -- /path/to/venv/bin/inspect-ops-mcp
+
+# Option 2: uvx
+claude mcp add inspect-ops \
+  -e INSPECT_OPS_TASK_PATHS=/path/to/your/evals \
+  -e INSPECT_OPS_MODEL_COSTS=/path/to/model-costs.yaml \
+  -- uvx --with anthropic --with inspect-evals inspect-ops-mcp
 ```
+
+Use the full path to the command, because MCP clients usually start servers without your virtual environment activated. On Windows it is `C:\path\to\venv\Scripts\inspect-ops-mcp.exe` (double the backslashes in JSON).
+
+`INSPECT_OPS_MODEL_COSTS` is optional; see [Configuration](#configuration-environment-variables).
 
 Claude Desktop / other clients:
 
@@ -44,7 +72,7 @@ Claude Desktop / other clients:
 {
   "mcpServers": {
     "inspect-ops": {
-      "command": "inspect-ops-mcp",
+      "command": "/path/to/venv/bin/inspect-ops-mcp",
       "env": {
         "INSPECT_OPS_TASK_PATHS": "/path/to/your/evals",
         "INSPECT_OPS_MODEL_COSTS": "/path/to/model-costs.yaml",
@@ -54,6 +82,8 @@ Claude Desktop / other clients:
   }
 }
 ```
+
+For `uvx`, set `"command": "uvx"` and `"args": ["--with", "anthropic", "--with", "inspect-evals", "inspect-ops-mcp"]`.
 
 `inspect-ops-mcp --transport streamable-http --port 8765` serves over HTTP instead of stdio.
 
@@ -112,6 +142,8 @@ Each launch gets `$INSPECT_OPS_HOME/runs/<run_id>/` containing `meta.json`, `log
 - Warnings flag: different tasks, incomplete runs, unmatched samples, and n < 30.
 
 ## Development
+
+From a clone of the repository:
 
 ```bash
 uv pip install -e '.[dev]'

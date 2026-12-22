@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-22
+
+### Changed
+- README: install steps now cover installing from PyPI and running with `uvx`, and explain
+  that evals run in the server's own Python environment.
+
 ## [0.1.0] - 2026-12-19
 
 First release.
@@ -20,4 +26,5 @@ First release.
 - Offline `toy/<name>` model for free, deterministic test runs.
 - stdio and streamable-HTTP transports.
 
+[0.1.1]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.1.1
 [0.1.0]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.1.0
