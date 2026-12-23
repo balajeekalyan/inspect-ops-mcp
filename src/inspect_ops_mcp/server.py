@@ -197,6 +197,32 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         return (f"Launch {task} on {model}? This will cost {cost_text} across {plan['samples']} samples "
                 f"x {plan['epochs']} epochs = {plan['sample_epochs']} sample-epochs.{cap_text} Proceed?")
 
+    def _blocked_hint(plan: dict[str, Any]) -> str:
+        """What to do about a gated launch when the client can't show a confirmation form."""
+        if not settings.require_elicitation:
+            return "Show this estimate to the user; if they approve, call start_eval again with confirm=true."
+        smaller = "use a smaller `limit`, or "
+        if plan["estimated_cost_usd"] is not None:
+            threshold = f"raise INSPECT_OPS_CONFIRM_ABOVE_USD (now {settings.confirm_above_usd:g})"
+        elif settings.max_usd is not None:
+            smaller = ""  # with a cap and no estimate, launches of any size are gated
+            threshold = ("make the cost estimable (a price for this model in INSPECT_OPS_MODEL_COSTS and one "
+                         "finished run of the task), or unset INSPECT_OPS_MAX_USD")
+        else:
+            threshold = f"raise INSPECT_OPS_CONFIRM_ABOVE_SAMPLES (now {settings.confirm_above_samples})"
+        return ("Not launched. This launch needs approval through a confirmation form (MCP elicitation), which this "
+                "client does not support. Approval given in chat can't be used, and calling again with confirm=true "
+                "will be blocked too, so don't offer to retry. Tell the user their options: "
+                f"{smaller}change this server's environment settings themselves and restart it: {threshold}, or set "
+                "INSPECT_OPS_REQUIRE_ELICITATION=0 to accept approval given in chat. These settings are the user's "
+                "spending controls: do not change them yourself.")
+
+    confirm_description = (
+        "Has no effect on this server: gated launches can only be approved by the user in a confirmation form."
+        if settings.require_elicitation else
+        "Pre-approve the cost gate for clients without elicitation support. Only set after a human approved the estimate."
+    )
+
     def launch_approval(
         ctx: Context, task: str, model: str, confirm: bool,
         plan: Annotated[dict[str, Any], Resolve(launch_plan)],
@@ -229,7 +255,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         task_args: Annotated[dict[str, Any] | None, Field(description="Task parameters (-T)")] = None,
         model_args: Annotated[dict[str, Any] | None, Field(description="Model parameters (-M)")] = None,
         max_samples: Annotated[int | None, Field(ge=1, description="Max samples in parallel")] = None,
-        confirm: Annotated[bool, Field(description="Pre-approve the cost gate for clients without elicitation support. Only set after a human approved the estimate.")] = False,
+        confirm: Annotated[bool, Field(description=confirm_description)] = False,
     ) -> dict[str, Any]:
         """Launch an Inspect eval in the background and return a task handle (taskId = run id).
 
@@ -251,11 +277,9 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             return {"status": "refused", "estimate": plan, "statusMessage":
                     f"estimated ${plan['estimated_cost_usd']:,.2f} exceeds INSPECT_OPS_MAX_USD=${settings.max_usd:,.2f}"}
         if decision == "confirmation_required":
+            store.audit("confirmation_required", task=task, model=model, estimate=plan, confirm=confirm)
             return {"status": "confirmation_required", "statusMessage": _confirm_prompt(task, model, plan),
-                    "estimate": plan,
-                    "hint": "This server requires a client that supports elicitation for launches this size."
-                    if settings.require_elicitation else
-                    "Show this estimate to the user; if they approve, call start_eval again with confirm=true."}
+                    "estimate": plan, "hint": _blocked_hint(plan)}
 
         if scaffold:
             check_code_spec(scaffold, "scaffold")

@@ -119,7 +119,12 @@ Before launching, `start_eval` loads the task in a short-lived subprocess to cou
 - **Clients with elicitation** get a confirmation form. The question goes over whichever transport the connection negotiated: a mid-call `elicitation/create` on protocol ≤ 2025-11-25, or an `InputRequiredResult` round trip on 2026-07-28. Both are tested.
 - **Clients without elicitation** get `status: "confirmation_required"` with the estimate. By default that is final: the agent can't approve its own spending. If you set `INSPECT_OPS_REQUIRE_ELICITATION=0`, the agent may show the estimate to the user and call again with `confirm=true`. Nothing checks that the user really agreed, so only do this with an agent you trust.
 
-Every launch, decline and refusal is appended to `$INSPECT_OPS_HOME/audit.jsonl`. Each entry records the full command, the estimate and how the launch was approved (`not_required`, `elicitation` or `confirm_flag`).
+**Claude Desktop:** when tested in December 2026, Claude Desktop didn't show the confirmation form, so gated launches are blocked there by default, even if you tell Claude to go ahead. To launch a larger eval, set one of these in the server's `env` and restart Claude Desktop:
+
+- `INSPECT_OPS_CONFIRM_ABOVE_USD`: raise it to an amount you're happy to spend without being asked. For models without a cost estimate, raise `INSPECT_OPS_CONFIRM_ABOVE_SAMPLES` instead.
+- `INSPECT_OPS_REQUIRE_ELICITATION=0`: accept your approval in chat, with the caveat above. Consider also setting `INSPECT_OPS_MAX_USD` as a hard cap.
+
+Every launch, decline, refusal and launch blocked for confirmation is appended to `$INSPECT_OPS_HOME/audit.jsonl` with its estimate. Launch entries also record the full command and how the launch was approved (`not_required`, `elicitation` or `confirm_flag`).
 
 ## How runs work
 
@@ -147,7 +152,7 @@ From a clone of the repository:
 
 ```bash
 uv pip install -e '.[dev]'
-pytest            # 21 tests, ~4 min; launches real `inspect eval` subprocesses
+pytest            # 24 tests, ~4 min; launches real `inspect eval` subprocesses
 ```
 
 The tests need no API keys or network. The package registers an offline `toy/<name>` model with Inspect: it answers with fixed text, reports deterministic token usage, and takes `-M delay=0.3` for slow runs. `examples/toy_tasks.py` uses it. Run `start_eval(task="toy_tasks.py@toy_qa", model="toy/a")` for a free dry run of the whole loop.

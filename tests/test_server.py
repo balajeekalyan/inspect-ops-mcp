@@ -149,8 +149,8 @@ async def test_cost_gate_without_elicitation(priced_settings):
         await wait_done(c, r["taskId"])
 
     audit = [json.loads(l) for l in (priced_settings.home / "audit.jsonl").read_text().splitlines()]
-    assert [e["event"] for e in audit] == ["launch", "launch"]
-    assert audit[1]["approval"] == "confirm_flag"
+    assert [e["event"] for e in audit] == ["launch", "confirmation_required", "launch"]
+    assert audit[2]["approval"] == "confirm_flag"
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])  # 2026-07-28 InputRequiredResult vs mid-call elicitation/create
@@ -218,7 +218,35 @@ async def test_confirm_flag_cannot_self_approve_by_default(priced_settings):
         await run_eval(c, model="toy/cheap", limit=3)
         r = data(await c.call_tool("start_eval", {"task": TASK, "model": "toy/pricey", "confirm": True}))
         assert r["status"] == "confirmation_required" and "elicitation" in r["hint"]
+        # the hint names the settings that apply, and says that retrying won't help
+        assert "INSPECT_OPS_CONFIRM_ABOVE_USD (now 1)" in r["hint"] and "smaller `limit`" in r["hint"]
+        assert "INSPECT_OPS_REQUIRE_ELICITATION=0" in r["hint"] and "don't offer to retry" in r["hint"]
         assert len(data(await c.call_tool("list_runs", {}))["runs"]) == 1
+
+    # the blocked attempt is audited, including that the agent tried to approve it
+    last = json.loads((priced_settings.home / "audit.jsonl").read_text().splitlines()[-1])
+    assert last["event"] == "confirmation_required" and last["confirm"] is True
+    assert last["model"] == "toy/pricey" and last["estimate"]["estimated_cost_usd"] > 1
+
+
+@pytest.mark.parametrize("strict", [True, False])
+async def test_confirm_description_matches_the_setting(settings, strict):
+    from dataclasses import replace
+
+    async with Client(build_server(replace(settings, require_elicitation=strict))) as c:
+        tool = next(t for t in (await c.list_tools()).tools if t.name == "start_eval")
+        desc = tool.input_schema["properties"]["confirm"]["description"]
+        assert ("no effect" in desc) is strict and ("Pre-approve" in desc) is not strict
+
+
+async def test_blocked_hint_for_unknown_cost_names_the_sample_threshold(settings):
+    from dataclasses import replace
+
+    async with Client(build_server(replace(settings, confirm_above_samples=10))) as c:
+        r = data(await c.call_tool("start_eval", {"task": TASK, "model": "toy/a"}))
+        assert r["status"] == "confirmation_required"
+        assert "INSPECT_OPS_CONFIRM_ABOVE_SAMPLES (now 10)" in r["hint"]
+        assert "INSPECT_OPS_CONFIRM_ABOVE_USD" not in r["hint"]
 
 
 async def test_max_usd_with_unknown_cost_needs_a_human(settings):
@@ -229,6 +257,8 @@ async def test_max_usd_with_unknown_cost_needs_a_human(settings):
         r = data(await c.call_tool("start_eval", {"task": TASK, "model": "toy/a", "limit": 2}))
         assert r["status"] == "confirmation_required"
         assert "spending cap" in r["statusMessage"]
+        assert "INSPECT_OPS_MAX_USD" in r["hint"] and "INSPECT_OPS_CONFIRM_ABOVE" not in r["hint"]
+        assert "smaller" not in r["hint"]  # any size is blocked here
 
     asked: list[str] = []
 

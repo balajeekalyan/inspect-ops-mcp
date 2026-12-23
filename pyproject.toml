@@ -1,6 +1,6 @@
 [project]
 name = "inspect-ops-mcp"
-version = "0.1.1"
+version = "0.1.2"
 description = "MCP server to launch, monitor, and compare Inspect AI evals"
 readme = "README.md"
 requires-python = ">=3.11"

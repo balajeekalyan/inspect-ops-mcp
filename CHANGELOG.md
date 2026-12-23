@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-22
+
+### Fixed
+- Launches blocked with `confirmation_required` are now recorded in `audit.jsonl`.
+- The `confirmation_required` hint now explains that approval in chat can't be used, and names the
+  settings the user can change.
+- `start_eval` no longer describes `confirm` as a way to approve launches when
+  `INSPECT_OPS_REQUIRE_ELICITATION` is on, where it has no effect.
+
+### Changed
+- README: how to launch larger evals from Claude Desktop, which didn't show the confirmation form.
+
 ## [0.1.1] - 2026-12-22
 
 ### Changed
@@ -26,5 +38,6 @@ First release.
 - Offline `toy/<name>` model for free, deterministic test runs.
 - stdio and streamable-HTTP transports.
 
+[0.1.2]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.1.2
 [0.1.1]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.1.1
 [0.1.0]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.1.0
