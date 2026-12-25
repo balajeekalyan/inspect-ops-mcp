@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.3] - 2026-12-24
+
+### Fixed
+- Every tool now sets all four MCP annotation hints (`readOnlyHint`, `destructiveHint`,
+  `idempotentHint`, `openWorldHint`).
+- `describe_task` is no longer marked read-only, because it runs the task's code and may download its
+  dataset. Tools that read logs are marked open-world, because they accept remote log URIs.
+
+### Changed
+- README: a demo GIF, and how to try the server on existing Inspect logs.
+
 ## [0.1.2] - 2026-12-22
 
 ### Fixed
@@ -38,6 +49,7 @@ First release.
 - Offline `toy/<name>` model for free, deterministic test runs.
 - stdio and streamable-HTTP transports.
 
+[0.1.3]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.1.3
 [0.1.2]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.1.2
 [0.1.1]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.1.1
 [0.1.0]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.1.0

@@ -87,7 +87,13 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         prefers_border=True,
     )
 
-    read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+    # Set all four hints on every tool: clients fall back to pessimistic defaults for missing ones,
+    # and some directories reject the tool.
+    reads_local = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+    # Log refs may be s3://, gs:// or az:// URIs, so these can reach remote storage.
+    reads_logs = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+    # Loading a task runs its Python code and may download (and cache) its dataset.
+    loads_task = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 
     def check_code_spec(spec: str, kind: str) -> None:
         """Task and solver specs load Python code: only allow files inside INSPECT_OPS_TASK_PATHS,
@@ -470,20 +476,20 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         return await thread(_transcript, run, sample_id, epoch, max_chars)
 
     # ------------------------------------------------------------------ wire up
-    apps.tool(resource_uri=DASHBOARD_URI, annotations=read_only)(get_results)
-    apps.tool(resource_uri=DASHBOARD_URI, annotations=read_only)(compare_runs)
+    apps.tool(resource_uri=DASHBOARD_URI, annotations=reads_logs)(get_results)
+    apps.tool(resource_uri=DASHBOARD_URI, annotations=reads_logs)(compare_runs)
 
     server = MCPServer(name="inspect-ops", title="Inspect Eval Ops", version=__version__,
                        instructions=INSTRUCTIONS, extensions=[apps])
-    server.add_tool(list_tasks, annotations=read_only)
-    server.add_tool(describe_task, annotations=read_only)
+    server.add_tool(list_tasks, annotations=reads_local)
+    server.add_tool(describe_task, annotations=loads_task)
     server.add_tool(start_eval, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                                             idempotentHint=False, openWorldHint=True))
-    server.add_tool(get_status, annotations=read_only)
-    server.add_tool(list_runs, annotations=read_only)
+    server.add_tool(get_status, annotations=reads_local)
+    server.add_tool(list_runs, annotations=reads_local)
     server.add_tool(cancel_eval, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
                                                              idempotentHint=True, openWorldHint=False))
-    server.add_tool(get_sample_transcript, annotations=read_only)
+    server.add_tool(get_sample_transcript, annotations=reads_logs)
     server.store = store  # type: ignore[attr-defined]  # for tests
     return server
 

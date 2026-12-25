@@ -1,3 +1,3 @@
 """inspect-ops-mcp: an MCP control plane for Inspect AI evals."""
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"

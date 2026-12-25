@@ -6,6 +6,34 @@ An MCP server that lets a research agent, or a researcher working in Claude, **l
 
 It wraps Inspect only (this is the MVP). Harbor support is planned for v2.
 
+![Claude comparing two Inspect runs and explaining a regression](https://raw.githubusercontent.com/balajeekalyan/inspect-ops-mcp/main/docs/demo.gif)
+
+*Two real runs of a 60-question arithmetic eval. The candidate's output was deliberately capped at 384 tokens to cause the regression. Waiting time is cut.*
+
+[![M8ven Score](https://m8ven.ai/badge/mcp/balajeekalyan/inspect-ops-mcp)](https://m8ven.ai/mcp/balajeekalyan/inspect-ops-mcp?s=readme)
+
+[![Inspect Ops MCP server](https://mcprush.com/badge/inspect-ops-mcp/card.svg)](https://mcprush.com/to/inspect-ops-mcp?ref=badge)
+
+## Try it on your existing logs
+
+Already have Inspect logs? You can compare and debug them without launching anything: no API key, no model calls from the server, no changes to your evals environment. You need [uv](https://docs.astral.sh/uv/) and Claude Code.
+
+```bash
+uvx inspect-ops-mcp --help   # downloads the packages first, so Claude Code does not time out connecting
+
+claude mcp add inspect-ops \
+  -e INSPECT_OPS_LOG_PATHS=/path/to/your/logs \
+  -- uvx inspect-ops-mcp
+```
+
+Start `claude` and ask about two runs of the same task:
+
+> Compare `/path/to/your/logs/baseline.eval` with `/path/to/your/logs/candidate.eval`. Did the score really drop, or is it noise? Show me the transcript of the worst regression and explain what went wrong.
+
+Claude gets the paired per-sample difference with a confidence interval and p-value, the samples that changed most, and the full transcript of any sample you want to look at. What it reads, including transcripts, goes to Claude as part of your conversation.
+
+To launch evals as well, follow [Install](#install) and [Connect](#connect).
+
 ## Tools
 
 | Tool | What it does |
@@ -152,7 +180,7 @@ From a clone of the repository:
 
 ```bash
 uv pip install -e '.[dev]'
-pytest            # 24 tests, ~4 min; launches real `inspect eval` subprocesses
+pytest            # 25 tests, ~5 min; launches real `inspect eval` subprocesses
 ```
 
 The tests need no API keys or network. The package registers an offline `toy/<name>` model with Inspect: it answers with fixed text, reports deterministic token usage, and takes `-M delay=0.3` for slow runs. `examples/toy_tasks.py` uses it. Run `start_eval(task="toy_tasks.py@toy_qa", model="toy/a")` for a free dry run of the whole loop.

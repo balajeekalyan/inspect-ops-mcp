@@ -51,6 +51,25 @@ async def test_tools_and_dashboard_are_advertised(settings):
         assert "ui/initialize" in html.contents[0].text
 
 
+async def test_every_tool_sets_all_four_hints(settings):
+    async with Client(build_server(settings)) as c:
+        hints = {}
+        for t in (await c.list_tools()).tools:
+            a = t.annotations.model_dump(by_alias=True)
+            hints[t.name] = tuple(a[k] for k in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"))
+    assert hints == {
+        "list_tasks": (True, False, True, False),
+        "describe_task": (False, False, True, True),
+        "start_eval": (False, False, False, True),
+        "get_status": (True, False, True, False),
+        "list_runs": (True, False, True, False),
+        "cancel_eval": (False, True, True, False),
+        "get_results": (True, False, True, True),
+        "compare_runs": (True, False, True, True),
+        "get_sample_transcript": (True, False, True, True),
+    }
+
+
 async def test_start_eval_schema_hides_injected_params(settings):
     async with Client(build_server(settings)) as c:
         tool = next(t for t in (await c.list_tools()).tools if t.name == "start_eval")
