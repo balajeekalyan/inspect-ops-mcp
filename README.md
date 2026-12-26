@@ -10,6 +10,8 @@ It wraps Inspect only (this is the MVP). Harbor support is planned for v2.
 
 *Two real runs of a 60-question arithmetic eval. The candidate's output was deliberately capped at 384 tokens to cause the regression. Waiting time is cut.*
 
+[![inspect-ops-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/balajeekalyan/inspect-ops-mcp/badges/score.svg)](https://glama.ai/mcp/servers/balajeekalyan/inspect-ops-mcp)
+
 [![M8ven Score](https://m8ven.ai/badge/mcp/balajeekalyan/inspect-ops-mcp)](https://m8ven.ai/mcp/balajeekalyan/inspect-ops-mcp?s=readme)
 
 [![Inspect Ops MCP server](https://mcprush.com/badge/inspect-ops-mcp/card.svg)](https://mcprush.com/to/inspect-ops-mcp?ref=badge)
