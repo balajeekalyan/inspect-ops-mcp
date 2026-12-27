@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-26
 
 ### Added
 - `plan_eval`: how many samples a comparison needs to detect a given score drop, what that costs, and
@@ -19,8 +19,11 @@ All notable changes to this project are documented here. The format follows
 - `compare_runs` uses an exact McNemar test and a Newcombe interval for right/wrong scores, and an exact
   permutation test for other scores when feasible. Before, both were always simulated, so values shift slightly.
 - `significant` in `compare_runs` is now based on the p-value instead of the confidence interval.
+- README: a new demo GIF showing `compare_many` and `plan_eval`.
 
 ### Fixed
+- `get_status` and other tools that read logs could fail with "EOCD not found" when Inspect was rewriting the log
+  at that moment. They now retry for up to 5 seconds.
 - Symbols in the dashboard were garbled when the server ran on Windows.
 - `compare_runs` errors such as "the runs share no scored sample ids" now reach the client.
 
@@ -69,6 +72,7 @@ First release.
 - Offline `toy/<name>` model for free, deterministic test runs.
 - stdio and streamable-HTTP transports.
 
+[0.2.0]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.2.0
 [0.1.3]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.1.3
 [0.1.2]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.1.2
 [0.1.1]: https://github.com/balajeekalyan/inspect-ops-mcp/releases/tag/v0.1.1

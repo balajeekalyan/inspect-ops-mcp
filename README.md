@@ -6,9 +6,9 @@ An MCP server that lets a research agent, or a researcher working in Claude, **l
 
 It wraps Inspect only (this is the MVP). Harbor support is planned for v2.
 
-![Claude comparing two Inspect runs and explaining a regression](https://raw.githubusercontent.com/balajeekalyan/inspect-ops-mcp/main/docs/demo.gif)
+![Claude comparing two Inspect runs with a baseline and checking whether 60 samples are enough](https://raw.githubusercontent.com/balajeekalyan/inspect-ops-mcp/main/docs/demo.gif)
 
-*Two real runs of a 60-question arithmetic eval. The candidate's output was deliberately capped at 384 tokens to cause the regression. Waiting time is cut.*
+*Three real runs of a 60-question arithmetic eval. One candidate's output was deliberately capped at 384 tokens to cause a regression; the other's prompt asks for only the final number. Waiting time is cut.*
 
 [![inspect-ops-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/balajeekalyan/inspect-ops-mcp/badges/score.svg)](https://glama.ai/mcp/servers/balajeekalyan/inspect-ops-mcp)
 
@@ -203,7 +203,7 @@ From a clone of the repository:
 
 ```bash
 uv pip install -e '.[dev]'
-pytest            # 51 tests, ~5 min; launches real `inspect eval` subprocesses
+pytest            # 54 tests, ~5 min; launches real `inspect eval` subprocesses
 ```
 
 The tests need no API keys or network. The package registers an offline `toy/<name>` model with Inspect: it answers with fixed text, reports deterministic token usage, and takes `-M delay=0.3` for slow runs. `examples/toy_tasks.py` uses it. Run `start_eval(task="toy_tasks.py@toy_qa", model="toy/a")` for a free dry run of the whole loop.

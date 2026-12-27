@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import time
+import zipfile
+import zlib
 from collections import defaultdict
 from typing import Any, Callable, TypeVar
 
@@ -18,17 +21,32 @@ _to_float = value_to_float()
 T = TypeVar("T")
 
 
-def retry_locked(fn: Callable[..., T], *args: Any, timeout_s: float = 5.0, **kwargs: Any) -> T:
-    """Call fn, retrying while the log is locked. On Windows a running eval briefly locks its
-    .eval file each time Inspect rewrites it, and a read at that moment fails with PermissionError."""
+# What reading a half-written .eval (zip) file raises. ValueError covers a missing zip directory and cut-off JSON.
+_PARTIAL_READ_ERRORS = (ValueError, EOFError, zipfile.BadZipFile, zlib.error)
+
+
+def _just_modified(log_file: str, within_s: float) -> bool:
+    try:
+        return time.time() - os.stat(log_file).st_mtime < within_s
+    except OSError:  # not a local file
+        return False
+
+
+def retry_locked(fn: Callable[..., T], log_file: str, *args: Any, timeout_s: float = 5.0, **kwargs: Any) -> T:
+    """Call fn(log_file, ...), retrying while Inspect is rewriting the log. A running eval rewrites its
+    .eval file in place, so a read at that moment can find it locked (PermissionError, Windows only) or
+    half-written. A log that hasn't changed recently is really corrupt, so its error is raised at once."""
     deadline = time.monotonic() + timeout_s
     while True:
         try:
-            return fn(*args, **kwargs)
+            return fn(log_file, *args, **kwargs)
         except PermissionError:
             if sys.platform != "win32" or time.monotonic() > deadline:
                 raise
-            time.sleep(0.1)
+        except _PARTIAL_READ_ERRORS:
+            if time.monotonic() > deadline or not _just_modified(log_file, timeout_s):
+                raise
+        time.sleep(0.1)
 
 
 def read_header(log_file: str) -> EvalLog:
