@@ -32,7 +32,7 @@ Start `claude` and ask about two runs of the same task:
 
 > Compare `/path/to/your/logs/baseline.eval` with `/path/to/your/logs/candidate.eval`. Did the score really drop, or is it noise? Show me the transcript of the worst regression and explain what went wrong.
 
-Claude gets the paired per-sample difference with a confidence interval and p-value, the samples that changed most, and the full transcript of any sample you want to look at. What it reads, including transcripts, goes to Claude as part of your conversation.
+Claude gets the paired per-sample difference with a confidence interval and p-value, the samples both runs got wrong or that flipped, and the full transcript of any sample you want to look at. What it reads, including transcripts, goes to Claude as part of your conversation.
 
 To launch evals as well, follow [Install](#install) and [Connect](#connect).
 
@@ -42,12 +42,14 @@ To launch evals as well, follow [Install](#install) and [Connect](#connect).
 |---|---|
 | `list_tasks(filter?)` | Lists the tasks in `INSPECT_OPS_TASK_PATHS` and in any registered packages (e.g. `inspect_evals`). |
 | `describe_task(task, task_args?)` | Reports the task's sample count, solver, scorer, sandbox, limits and default epochs. |
+| `plan_eval(task, model, drop, baseline?, candidate?, epochs?, power?, ...)` | Before a run: how many samples you need to detect a given score drop, what they cost, and the smallest drop the dataset can detect. Launches nothing. |
 | `start_eval(task, model, scaffold?, epochs?, limit?, sandbox?, task_args?, model_args?, max_samples?, confirm?)` | Runs a cost gate, then launches `inspect eval` in the background. Returns a task handle. |
 | `get_status(run_id)` | Reports status (`working` / `completed` / `failed` / `cancelled`), sample progress and the log path. |
 | `list_runs(limit?)` | Lists recent runs, newest first. |
 | `cancel_eval(run_id)` | Interrupts the run (like Ctrl+C) so Inspect can write a `cancelled` log that keeps completed samples. Escalates to SIGTERM, then SIGKILL (on Windows: a forced kill of the process tree). |
 | `get_results(run, offset?, limit?, only_errors?, sort_by?)` | Returns metrics, totals, and per-sample scores, tokens and cost (paged). Works on in-progress runs. 🖥 |
-| `compare_runs(a, b, score?, confidence?, n_resamples?, top_k?)` | Paired per-sample deltas with a bootstrap CI, a permutation p-value, and the biggest regressions and improvements. 🖥 |
+| `compare_runs(a, b, score?, confidence?, right_above?, max_ids?, ...)` | Paired per-sample deltas with a confidence interval and an exact p-value; which samples both runs got right, both got wrong, or flipped; per-epoch results; and the biggest regressions and improvements. 🖥 |
+| `compare_many(baseline, candidates, score?, ...)` | Compares up to 20 runs with one baseline on the samples they all share, with p-values corrected for the number of runs. Lists samples every run got right, every run got wrong, or that split them. 🖥 |
 | `get_sample_transcript(run, sample_id, epoch?)` | Returns messages, tool calls, scores with explanations, errors and limits for one sample. |
 
 `run` / `a` / `b` accept either a run id from `start_eval` **or the path/URI of an existing Inspect log**, so you can compare against old baselines too. Local logs must be under `INSPECT_OPS_HOME`, a task path or `INSPECT_OPS_LOG_PATHS`. `s3://`, `gs://` and `az://` URIs are read with the server's own credentials.
@@ -156,6 +158,22 @@ Before launching, `start_eval` loads the task in a short-lived subprocess to cou
 
 Every launch, decline, refusal and launch blocked for confirmation is appended to `$INSPECT_OPS_HOME/audit.jsonl` with its estimate. Launch entries also record the full command and how the launch was approved (`not_required`, `elicitation` or `confirm_flag`).
 
+## Planning a run
+
+`plan_eval` answers "how many samples do I need?" before you spend anything. Ask Claude, for example:
+
+> I want to know if the new prompt loses more than 5 points on `toy_tasks.py@toy_qa`. How many samples do I need, and what will it cost?
+
+It returns `samples_needed`, the cost of one run and what the cost gate would do with it, the same for 1, 2, 4 and 8 epochs when epoch noise can be measured, and `smallest_detectable_drop` for the whole dataset. `drop` is in score units, so `0.05` is 5 accuracy points.
+
+The answer depends on how much per-sample scores differ between the two runs. The planner uses the best source it has:
+
+1. **Two earlier runs** (`baseline` and `candidate`): measures it directly. This is the most reliable.
+2. **One earlier run** (`baseline`, or the newest finished run of the task with at least 20 scored samples): takes the spread of scores from the run and assumes the two runs' scores correlate at 0.5 (`correlation`). It also reports `samples_needed_if_uncorrelated`, the cautious figure.
+3. **No earlier run**: assumes right/wrong scores and `baseline_score` (0.5 if not given).
+
+The sample size is for the two-sided paired test that `compare_runs` does, using the variance model from [Miller (2024)](https://arxiv.org/abs/2411.00640), with 80% power by default. Costs use the same token history and prices as the cost gate, or the tokens in the logs you pass if the server has no history for the task. `limit` takes the *first* samples of a dataset, so check that it isn't sorted by difficulty.
+
 ## How runs work
 
 Each launch gets `$INSPECT_OPS_HOME/runs/<run_id>/` containing `meta.json`, `logs/` (Inspect's `--log-dir`), `output.txt` and `exit.json`. A small supervisor process runs `inspect eval` in its own process group and records the exit code. That means:
@@ -166,15 +184,18 @@ Each launch gets `$INSPECT_OPS_HOME/runs/<run_id>/` containing `meta.json`, `log
 
 **About "returns a Task":** the Python MCP SDK (2.4) has the wire types for MCP Tasks but no server runtime for them. `start_eval` therefore returns a handle shaped like an MCP Task (`taskId`, `status`, `statusMessage`, `createdAt`, `lastUpdatedAt`, `pollInterval`), and `get_status` / `cancel_eval` play the roles of `tasks/get` / `tasks/cancel`. Moving to native Tasks later only changes the transport. The state model already matches.
 
-## Statistics in `compare_runs`
+## Statistics in `compare_runs` and `compare_many`
 
 - The unit of analysis is the **sample**. Scores are averaged over epochs within each sample, then paired by sample id. This avoids pseudo-replication from treating epochs as independent.
 - The delta is `mean(b − a)` over shared samples.
-- The CI is a percentile bootstrap that resamples samples (10k resamples by default).
-- The p-value comes from a two-sided paired sign-flip permutation test.
+- **Right/wrong scores** (every per-sample score is 0 or 1): the p-value is an exact McNemar test and the CI is Newcombe's interval for paired proportions.
+- **Other scores**, including right/wrong scores averaged over epochs: the p-value is a two-sided paired sign-flip permutation test, computed exactly when feasible and by Monte Carlo otherwise. The CI is a percentile bootstrap over samples (10k resamples by default). `p_method` and `ci_method` say what was used.
+- `significant` means the p-value is below `1 - confidence`. In `compare_many` it uses the Holm-adjusted p-value.
+- **Outcome groups**: a sample counts as right when its epoch-averaged score is above `right_above` (default 0.5). Scores outside 0–1 are only grouped if you set it.
+- **Epochs**: `by_epoch` gives the delta in each epoch and the samples whose score changed between epochs. It is descriptive only.
 - Non-numeric scores (`C`/`I`/`P`) are converted with Inspect's `value_to_float`. Dict-valued scores become `scorer.key`.
-- Samples that errored are excluded.
-- Warnings flag: different tasks, incomplete runs, unmatched samples, and n < 30.
+- Samples that errored are excluded. `pairing` counts matched, unmatched and errored samples for each run separately, and a warning says how the other run scored on the errored ones, because losing hard samples to errors can make a run look better than it is.
+- Warnings also flag: different tasks or task versions, samples with the same id but different content, incomplete runs, unmatched samples, and n < 30.
 
 ## Development
 
@@ -182,7 +203,7 @@ From a clone of the repository:
 
 ```bash
 uv pip install -e '.[dev]'
-pytest            # 25 tests, ~5 min; launches real `inspect eval` subprocesses
+pytest            # 51 tests, ~5 min; launches real `inspect eval` subprocesses
 ```
 
 The tests need no API keys or network. The package registers an offline `toy/<name>` model with Inspect: it answers with fixed text, reports deterministic token usage, and takes `-M delay=0.3` for slow runs. `examples/toy_tasks.py` uses it. Run `start_eval(task="toy_tasks.py@toy_qa", model="toy/a")` for a free dry run of the whole loop.

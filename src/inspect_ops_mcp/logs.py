@@ -81,14 +81,14 @@ def metrics(header: EvalLog) -> dict[str, dict[str, float]]:
     return {s.name: {k: m.value for k, m in s.metrics.items()} for s in header.results.scores}
 
 
-def per_sample_means(rows: list[dict[str, Any]], score_key: str) -> dict[str, float]:
-    """Average a score over epochs for each sample id (the unit compare_runs pairs on)."""
-    acc: dict[str, list[float]] = defaultdict(list)
+def epoch_scores(rows: list[dict[str, Any]], score_key: str) -> dict[str, dict[int, float]]:
+    """{sample id: {epoch: score}}, leaving out errored and unscored epochs."""
+    acc: dict[str, dict[int, float]] = defaultdict(dict)
     for r in rows:
         v = r["scores"].get(score_key)
         if v is not None and r["error"] is None:
-            acc[str(r["id"])].append(v)
-    return {k: sum(v) / len(v) for k, v in acc.items()}
+            acc[str(r["id"])][r["epoch"]] = v
+    return dict(acc)
 
 
 def default_score_key(rows: list[dict[str, Any]]) -> str | None:

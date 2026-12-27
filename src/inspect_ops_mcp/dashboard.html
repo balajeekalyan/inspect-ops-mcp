@@ -30,6 +30,8 @@
   .section { margin: 16px 0 6px; font-weight: 600; }
   .warn { background: var(--card); border-left: 3px solid var(--bad); padding: 6px 10px; margin: 6px 0; font-size: 13px; }
   svg text { fill: var(--muted); font-size: 11px; }
+  details { margin: 4px 0; } summary { cursor: pointer; }
+  .ids { color: var(--muted); font-size: 12px; padding: 4px 14px; word-break: break-word; max-height: 160px; overflow: auto; }
   .empty { color: var(--muted); padding: 40px 0; text-align: center; }
   .scroll { max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
 </style>
@@ -82,6 +84,7 @@
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const fmt = (v, d = 3) => v == null || Number.isNaN(v) ? "–" : typeof v === "number" ? (Math.abs(v) >= 1000 ? v.toLocaleString() : (+v.toFixed(d)).toString()) : esc(v);
   const signed = (v, d = 3) => v == null ? "–" : (v > 0 ? "+" : "") + v.toFixed(d);
+  const pval = (v) => v != null && v < 0.0001 ? "&lt;0.0001" : fmt(v, 4);
   const money = (v) => v == null ? "–" : "$" + (v < 1 ? v.toFixed(4) : v.toFixed(2));
   const tile = (k, v, cls = "") => `<div class="tile"><div class="k">${esc(k)}</div><div class="v ${cls}">${v}</div></div>`;
 
@@ -99,7 +102,7 @@
     const d = payload(params);
     if (!d) { root.innerHTML = `<div class="empty">No structured result to show.</div>`; return; }
     if (params && params.isError) { root.innerHTML = `<div class="warn">${esc(JSON.stringify(d))}</div>`; return; }
-    root.innerHTML = d.kind === "comparison" ? comparison(d) : results(d);
+    root.innerHTML = d.kind === "comparison" ? comparison(d) : d.kind === "multi_comparison" ? multiComparison(d) : results(d);
     wireSort();
   }
 
@@ -167,7 +170,7 @@
         ${tile("mean a", fmt(d.a.mean))}${tile("mean b", fmt(d.b.mean))}
         ${tile("delta (b − a)", signed(d.delta), cls)}
         ${tile(`${Math.round(d.confidence * 100)}% CI`, `[${signed(d.ci[0])}, ${signed(d.ci[1])}]`, cls + " sm")}
-        ${tile("p-value", fmt(d.p_value, 4))}${tile("paired samples", fmt(d.n_paired))}
+        ${tile("p-value", pval(d.p_value))}${tile("paired samples", fmt(d.n_paired))}
         ${tile("b better / a better / tie", `${d.b_better} / ${d.a_better} / ${d.ties}`, "sm")}
       </div>
       ${ciPlot(d)}
@@ -175,6 +178,48 @@
         <div><div class="section">Biggest regressions</div>${list(d.biggest_regressions || [])}</div>
         <div><div class="section">Biggest improvements</div>${list(d.biggest_improvements || [])}</div>
       </div>
+      ${outcomeGroups(d.outcomes, [["both_right", "Both right"], ["both_wrong", "Both wrong"],
+        ["right_to_wrong", "Right in a, wrong in b"], ["wrong_to_right", "Wrong in a, right in b"]])}
+      ${byEpoch(d.by_epoch)}
+      <div class="sub">${esc(d.method)}</div>`;
+  }
+
+  // Groups of samples by outcome; each opens to show its sample ids.
+  function outcomeGroups(o, groups) {
+    if (!o) return "";
+    const item = (x) => typeof x === "object" ? `${esc(x.id)} (${x.scores.map((v) => fmt(v, 2)).join(", ")})` : esc(x);
+    return `<div class="section">Outcomes (right = score above ${fmt(o.right_above)})</div>` + groups.map(([key, label]) => {
+      const g = o[key], more = g.count - g.samples.length;
+      return `<details><summary>${esc(label)}: ${g.count}</summary><div class="ids">${g.samples.map(item).join(" · ")}${
+        more > 0 ? ` … and ${more} more` : ""}</div></details>`;
+    }).join("");
+  }
+
+  function byEpoch(e) {
+    if (!e) return "";
+    return `<div class="section">By epoch</div><table><thead><tr><th>epoch</th><th class="num">pairs</th><th class="num">mean a</th>
+      <th class="num">mean b</th><th class="num">delta</th></tr></thead><tbody>${e.epochs.map((r) => `<tr><td>${r.epoch}</td>
+      <td class="num">${r.n_paired}</td><td class="num">${fmt(r.mean_a)}</td><td class="num">${fmt(r.mean_b)}</td>
+      <td class="num">${signed(r.delta)}</td></tr>`).join("")}</tbody></table>
+      <div class="sub">Samples whose score changed between epochs: ${e.unstable_a.count} in a, ${e.unstable_b.count} in b</div>`;
+  }
+
+  function multiComparison(d) {
+    const base = d.runs[0];
+    const rows = d.comparisons.map((c, i) => {
+      const cls = c.significant ? (c.delta > 0 ? "good" : "bad") : "";
+      return `<tr><td title="${esc(c.ref)}">${esc(c.name)}: ${esc(c.model)}</td><td class="num">${fmt(d.runs[i + 1].mean)}</td>
+        <td class="num ${cls}">${signed(c.delta)}</td><td class="num">[${signed(c.ci[0])}, ${signed(c.ci[1])}]</td>
+        <td class="num">${pval(c.p_value)}</td><td class="num ${cls}">${pval(c.p_adjusted)}</td>
+        <td class="num">${fmt(c.right_to_wrong)}</td><td class="num">${fmt(c.wrong_to_right)}</td></tr>`;
+    }).join("");
+    return `<h1>Compare ${d.runs.length} runs on ${esc(d.score)}</h1>
+      <div class="sub">baseline: ${esc(base.model)} · ${esc(base.ref)} · mean ${fmt(base.mean)} · ${d.n_shared} shared samples</div>
+      ${(d.warnings || []).map((w) => `<div class="warn">${esc(w)}</div>`).join("")}
+      <div class="scroll"><table><thead><tr><th>run</th><th class="num">mean</th><th class="num">vs baseline</th>
+        <th class="num">${Math.round(d.confidence * 100)}% CI</th><th class="num">p</th><th class="num">p adjusted</th>
+        <th class="num">right → wrong</th><th class="num">wrong → right</th></tr></thead><tbody>${rows}</tbody></table></div>
+      ${outcomeGroups(d.outcomes, [["all_right", "Every run right"], ["all_wrong", "Every run wrong"], ["split", "Runs disagree (scores in run order)"]])}
       <div class="sub">${esc(d.method)}</div>`;
   }
 

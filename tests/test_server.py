@@ -46,9 +46,10 @@ async def test_tools_and_dashboard_are_advertised(settings):
         assert {"list_tasks", "start_eval", "get_status", "get_results", "compare_runs",
                 "cancel_eval", "get_sample_transcript"} <= names
         ui = {t.name: t.meta["ui"]["resourceUri"] for t in (await c.list_tools()).tools if t.meta}
-        assert ui == {"get_results": "ui://inspect-ops/dashboard.html", "compare_runs": "ui://inspect-ops/dashboard.html"}
+        assert ui == dict.fromkeys(["get_results", "compare_runs", "compare_many"], "ui://inspect-ops/dashboard.html")
         html = await c.read_resource("ui://inspect-ops/dashboard.html")
         assert "ui/initialize" in html.contents[0].text
+        assert "Waiting for eval results\u2026" in html.contents[0].text  # decoded as UTF-8 on Windows too
 
 
 async def test_every_tool_sets_all_four_hints(settings):
@@ -60,12 +61,14 @@ async def test_every_tool_sets_all_four_hints(settings):
     assert hints == {
         "list_tasks": (True, False, True, False),
         "describe_task": (False, False, True, True),
+        "plan_eval": (False, False, True, True),
         "start_eval": (False, False, False, True),
         "get_status": (True, False, True, False),
         "list_runs": (True, False, True, False),
         "cancel_eval": (False, True, True, False),
         "get_results": (True, False, True, True),
         "compare_runs": (True, False, True, True),
+        "compare_many": (True, False, True, True),
         "get_sample_transcript": (True, False, True, True),
     }
 

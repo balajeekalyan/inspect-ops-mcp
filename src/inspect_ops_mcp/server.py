@@ -8,7 +8,9 @@ Tools
     list_runs          recent runs launched through this server
     cancel_eval        stop a run, letting Inspect write a 'cancelled' log
     get_results        per-sample scores, tokens and cost for a run or any .eval log
-    compare_runs       paired per-sample deltas with bootstrap CI and permutation p-value
+    plan_eval          samples needed to detect a given score drop, and what they would cost
+    compare_runs       paired per-sample deltas with CI, exact p-value and right/wrong/flipped groups
+    compare_many       several runs against one baseline, with corrected p-values
     get_sample_transcript  one sample's messages, scores and error
 
 Expensive launches are gated: start_eval estimates cost from earlier runs of the
@@ -34,18 +36,19 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .config import Settings
+from .compare import compare_many as compare_many_logs
+from .compare import compare_two, load_run
 from .costs import estimate_cost, load_costs
 from .logs import (
-    default_score_key,
     mean_tokens_per_sample,
     metrics,
-    per_sample_means,
     read_header,
     retry_locked,
     sample_rows,
 )
+from .planner import find_basis, plan_samples
+from .power import MIN_PILOT_SAMPLES
 from .probe import probe_task
-from .stats import paired_compare
 from .store import LaunchSpec, RunStore
 
 DASHBOARD_URI = "ui://inspect-ops/dashboard.html"
@@ -54,7 +57,8 @@ INSTRUCTIONS = """\
 Operate Inspect AI evaluations. Typical flow: list_tasks -> describe_task -> start_eval
 (returns a run id) -> poll get_status every pollInterval ms until status is completed, failed
 or cancelled -> get_results -> compare_runs against a baseline -> get_sample_transcript
-to debug individual samples. Runs execute in the background and survive restarts of this
+to debug individual samples. Before an expensive comparison, call plan_eval to see how many
+samples it needs. To compare more than two runs use compare_many, not repeated compare_runs. Runs execute in the background and survive restarts of this
 server. get_results/compare_runs also accept paths to existing Inspect .eval logs.
 Prefer a small `limit` for smoke tests before launching full runs."""
 
@@ -82,7 +86,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
     apps = Apps()
     apps.add_html_resource(
         DASHBOARD_URI,
-        resources.files("inspect_ops_mcp").joinpath("dashboard.html").read_text(),
+        resources.files("inspect_ops_mcp").joinpath("dashboard.html").read_text(encoding="utf-8"),
         title="Inspect eval dashboard",
         prefers_border=True,
     )
@@ -147,9 +151,10 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         return {"task": task, "variants": infos}
 
     # ------------------------------------------------------------------ launch
-    def _history_tokens(task_name: str, model: str) -> tuple[tuple[float, float] | None, str | None]:
-        """Mean (input, output) tokens per sample-epoch from the newest finished run of this task."""
-        fallback: tuple[tuple[float, float], str] | None = None
+    def _newest_finished_run(task_name: str, model: str, extract) -> tuple[Any, str | None]:
+        """(extract(rows), run id) for the newest finished run of this task where extract gives a
+        value, preferring runs of the same model."""
+        fallback: tuple[Any, str] | None = None
         for run_id in store.list_run_ids()[:200]:
             try:
                 log = store.log_file(run_id)
@@ -158,15 +163,98 @@ def build_server(settings: Settings | None = None) -> MCPServer:
                 h = read_header(log)
                 if h.eval.task.split("/")[-1] != task_name.split("/")[-1] or h.status != "success":
                     continue
-                tps = mean_tokens_per_sample(sample_rows(log, costs))
-                if tps is None:
+                value = extract(sample_rows(log, costs))
+                if value is None:
                     continue
                 if h.eval.model == model:
-                    return tps, run_id
-                fallback = fallback or (tps, run_id)
+                    return value, run_id
+                fallback = fallback or (value, run_id)
             except Exception:
                 continue
-        return (fallback[0], fallback[1]) if fallback else (None, None)
+        return fallback or (None, None)
+
+    def _history_tokens(task_name: str, model: str) -> tuple[tuple[float, float] | None, str | None]:
+        """Mean (input, output) tokens per sample-epoch from the newest finished run of this task."""
+        return _newest_finished_run(task_name, model, mean_tokens_per_sample)
+
+    def _gate(est: float | None, sample_epochs: int) -> str:
+        """What the cost gate does with a launch: 'refused', 'needs_confirmation' or 'not_required'."""
+        if est is not None and settings.max_usd is not None and est > settings.max_usd:
+            return "refused"
+        # With a hard cap set, a launch whose cost can't be estimated could exceed it unseen, so a
+        # human has to approve it whatever its size.
+        needs = (est is not None and est > settings.confirm_above_usd) or (
+            est is None and (sample_epochs > settings.confirm_above_samples or settings.max_usd is not None))
+        return "needs_confirmation" if needs else "not_required"
+
+    def _plan_eval(task: str, model: str, drop: float, baseline: str | None, candidate: str | None,
+                   baseline_score: float | None, score: str | None, epochs: int | None,
+                   task_args: dict[str, Any] | None, power: float, alpha: float, correlation: float) -> dict[str, Any]:
+        if candidate and not baseline:
+            raise ToolError("`candidate` needs a `baseline` run to pair with")
+        if baseline and baseline_score is not None:
+            raise ToolError("pass either `baseline` or `baseline_score`, not both")
+        # Read the logs first: a bad path should fail before the task's code runs.
+        base = load_run(baseline, store.resolve_log(baseline), costs) if baseline else None
+        cand = load_run(candidate, store.resolve_log(candidate), costs) if candidate else None
+        infos = probe_task(task, task_args, launch_cwd)
+        if len(infos) != 1:
+            raise ToolError(f"{task!r} matches {len(infos)} tasks; name one, e.g. 'file.py@task'")
+        info = infos[0]
+        if base is None and baseline_score is None:
+            def enough(rows: list[dict[str, Any]]) -> bool | None:
+                return find_basis(rows, score, MIN_PILOT_SAMPLES) is not None or None
+            _, run_id = _newest_finished_run(info["name"], model, enough)
+            base = load_run(run_id, store.resolve_log(run_id), costs) if run_id else None
+
+        tps, tokens_from = _history_tokens(info["name"], model)
+        if tps is None:
+            pilots = [r for r in (cand, base) if r is not None]
+            for r in sorted(pilots, key=lambda r: r.model != model):
+                tps, tokens_from = mean_tokens_per_sample(r.rows), r.ref
+                if tps is not None:
+                    break
+
+        def cost(sample_epochs: int) -> dict[str, Any]:
+            est = estimate_cost(model, sample_epochs, tps, costs)
+            return {"sample_epochs": sample_epochs, "cost_usd": None if est is None else round(est, 2),
+                    "cost_gate": _gate(est, sample_epochs)}
+
+        out = plan_samples(
+            task_name=info["name"], dataset_samples=info["samples"], epochs=epochs or int(info.get("epochs") or 1),
+            drop=drop, base=base, cand=cand, baseline_score=baseline_score, score=score,
+            power=power, alpha=alpha, correlation=correlation, cost=cost)
+        if model not in costs:
+            out["notes"].append(f"no cost: {model} has no price in INSPECT_OPS_MODEL_COSTS")
+        elif tps is None:
+            out["notes"].append("no cost: there is no earlier run of this task to take token usage from; "
+                                "a small run (e.g. limit=5) would provide it")
+        if out["enough_samples"]:
+            out["start_eval_args"] = {"task": task, "model": model, "limit": out["samples_needed"],
+                                      "epochs": out["epochs"], **({"task_args": task_args} if task_args else {})}
+        return {"task": task, "model": model, **out,
+                "cost_basis": f"token usage of {tokens_from}" if tps is not None else None}
+
+    async def plan_eval(
+        task: Annotated[str, Field(description="Task spec from list_tasks")],
+        model: Annotated[str, Field(description="Model the new run will use; sets the price")],
+        drop: Annotated[float, Field(gt=0, description="Smallest score drop worth detecting, in score units: 0.05 = 5 accuracy points")],
+        baseline: Annotated[str | None, Field(description="Earlier run (id or log path) to learn the score's spread from. Default: the newest finished run of this task with enough samples")] = None,
+        candidate: Annotated[str | None, Field(description="Optional second earlier run, paired with `baseline`. Gives the most reliable plan")] = None,
+        baseline_score: Annotated[float | None, Field(ge=0, le=1, description="Expected baseline accuracy, for use instead of a baseline run (right/wrong scores only)")] = None,
+        score: Annotated[str | None, Field(description="Score key; default: first scorer")] = None,
+        epochs: Annotated[int | None, Field(ge=1, description="Epochs per sample (default: task's)")] = None,
+        task_args: Annotated[dict[str, Any] | None, Field(description="Task parameters (-T)")] = None,
+        power: Annotated[float, Field(ge=0.5, lt=1, description="Chance of detecting the drop if it is real")] = 0.8,
+        alpha: Annotated[float, Field(gt=0, lt=0.5, description="False-positive rate; 0.05 matches compare_runs' default confidence")] = 0.05,
+        correlation: Annotated[float, Field(ge=0, lt=1, description="Assumed correlation of the two runs' per-sample scores; unused when `candidate` is given. 0 is the cautious choice")] = 0.5,
+    ) -> dict[str, Any]:
+        """Before a run: how many samples compare_runs needs to detect a given score drop, what that costs,
+        and the smallest drop the whole dataset can detect. Loads the task but launches nothing."""
+        check_code_spec(task, "task")
+        check_model(model)
+        return await thread(_plan_eval, task, model, drop, baseline, candidate, baseline_score, score, epochs,
+                            task_args, power, alpha, correlation)
 
     # Launch gating runs as two Resolve(...) dependencies so the SDK picks the right transport for the
     # confirmation question: a mid-call `elicitation/create` on <=2025-11-25 connections, and an
@@ -233,15 +321,9 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         ctx: Context, task: str, model: str, confirm: bool,
         plan: Annotated[dict[str, Any], Resolve(launch_plan)],
     ) -> str | Elicit[LaunchConfirmation]:
-        est = plan["estimated_cost_usd"]
-        if est is not None and settings.max_usd is not None and est > settings.max_usd:
-            return "refused"
-        # With a hard cap set, a launch whose cost can't be estimated could exceed it unseen, so a
-        # human has to approve it whatever its size.
-        needs = (est is not None and est > settings.confirm_above_usd) or (
-            est is None and (plan["sample_epochs"] > settings.confirm_above_samples or settings.max_usd is not None))
-        if not needs:
-            return "not_required"
+        gate = _gate(plan["estimated_cost_usd"], plan["sample_epochs"])
+        if gate != "needs_confirmation":
+            return gate
         caps = ctx.client_capabilities
         if caps is not None and caps.elicitation is not None:
             return Elicit(_confirm_prompt(task, model, plan), LaunchConfirmation)
@@ -366,56 +448,6 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         """Aggregate metrics plus per-sample scores, tokens and cost (paged). Works on in-progress runs."""
         return await thread(_results, run, offset, limit, only_errors, sort_by)
 
-    def _compare(a: str, b: str, score: str | None, confidence: float, n_resamples: int, top_k: int, seed: int) -> dict[str, Any]:
-        la, lb = store.resolve_log(a), store.resolve_log(b)
-        ha, hb = read_header(la), read_header(lb)
-        ra, rb = sample_rows(la, costs), sample_rows(lb, costs)
-        key = score or default_score_key(ra)
-        if key is None:
-            raise ValueError("run a has no scored samples")
-        ma, mb = per_sample_means(ra, key), per_sample_means(rb, key)
-        if not mb and score is None:
-            raise ValueError(f"run b has no '{key}' scores; pass `score` explicitly (b has {default_score_key(rb)})")
-        common = sorted(set(ma) & set(mb))
-        if not common:
-            raise ValueError("the runs share no scored sample ids; were they run on the same dataset?")
-        import numpy as np
-        va, vb = np.array([ma[i] for i in common]), np.array([mb[i] for i in common])
-        res = paired_compare(va, vb, n_resamples=n_resamples, confidence=confidence, seed=seed)
-        diffs = sorted(((float(vb[j] - va[j]), sid) for j, sid in enumerate(common)), key=lambda t: t[0])
-        warnings = []
-        if ha.eval.task.split("/")[-1] != hb.eval.task.split("/")[-1]:
-            warnings.append(f"different tasks: {ha.eval.task} vs {hb.eval.task}")
-        if ha.status != "success" or hb.status != "success":
-            warnings.append(f"not both complete (a: {ha.status}, b: {hb.status})")
-        only_a, only_b = len(set(ma) - set(mb)), len(set(mb) - set(ma))
-        if only_a or only_b:
-            warnings.append(f"{only_a} samples only in a, {only_b} only in b were excluded")
-        if res.n < 30:
-            warnings.append(f"only {res.n} paired samples; intervals are rough")
-        significant = res.ci_low > 0 or res.ci_high < 0
-        return {
-            "kind": "comparison",
-            "a": {"ref": a, "task": ha.eval.task, "model": ha.eval.model, "mean": res.mean_a, "epochs": ha.eval.config.epochs},
-            "b": {"ref": b, "task": hb.eval.task, "model": hb.eval.model, "mean": res.mean_b, "epochs": hb.eval.config.epochs},
-            "score": key,
-            "n_paired": res.n,
-            "delta": res.delta,
-            "ci": [res.ci_low, res.ci_high],
-            "confidence": res.confidence,
-            "se": res.se,
-            "p_value": res.p_value,
-            "significant": significant,
-            "b_better": res.b_better, "a_better": res.a_better, "ties": res.ties,
-            "summary": (f"b - a = {res.delta:+.4f} on '{key}' ({res.confidence:.0%} CI [{res.ci_low:+.4f}, {res.ci_high:+.4f}], "
-                        f"p={res.p_value:.4f}, n={res.n}); " + ("significant" if significant else "not significant")),
-            "biggest_regressions": [{"id": s, "delta": d} for d, s in diffs[:top_k] if d < 0],
-            "biggest_improvements": [{"id": s, "delta": d} for d, s in reversed(diffs[-top_k:]) if d > 0],
-            "method": "per-sample scores averaged over epochs, paired by sample id; percentile bootstrap CI over "
-                      "samples; two-sided paired sign-flip permutation p-value",
-            "warnings": warnings,
-        }
-
     async def compare_runs(
         a: Annotated[str, Field(description="Baseline: run id or .eval log path")],
         b: Annotated[str, Field(description="Candidate: run id or .eval log path")],
@@ -424,10 +456,35 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         n_resamples: Annotated[int, Field(ge=1000, le=200_000)] = 10_000,
         top_k: Annotated[int, Field(ge=0, le=100)] = 10,
         seed: int = 0,
+        right_above: Annotated[float | None, Field(description="A sample counts as right when its epoch-averaged score is above this. Default 0.5, for scores between 0 and 1")] = None,
+        max_ids: Annotated[int, Field(ge=0, le=5000, description="Max sample ids listed per outcome group")] = 50,
     ) -> dict[str, Any]:
-        """Paired per-sample comparison of two runs (b - a): mean delta, bootstrap CI, p-value, and the
-        samples that changed most. Use it to decide whether a model/scaffold change really helped."""
-        return await thread(_compare, a, b, score, confidence, n_resamples, top_k, seed)
+        """Paired per-sample comparison of two runs (b - a): mean delta, CI, p-value, which samples both got
+        right, both got wrong or flipped, and the samples that changed most. Use it to decide whether a
+        model/scaffold change really helped."""
+        def run() -> dict[str, Any]:
+            return compare_two(load_run(a, store.resolve_log(a), costs), load_run(b, store.resolve_log(b), costs),
+                               score=score, confidence=confidence, n_resamples=n_resamples, top_k=top_k, seed=seed,
+                               right_above=right_above, max_ids=max_ids)
+        return await thread(run)
+
+    async def compare_many(
+        baseline: Annotated[str, Field(description="Baseline: run id or .eval log path")],
+        candidates: Annotated[list[str], Field(min_length=1, max_length=20, description="Runs to compare with the baseline: run ids or .eval log paths")],
+        score: Annotated[str | None, Field(description="Score key; default: first scorer")] = None,
+        confidence: Annotated[float, Field(gt=0.5, lt=1)] = 0.95,
+        n_resamples: Annotated[int, Field(ge=1000, le=200_000)] = 10_000,
+        seed: int = 0,
+        right_above: Annotated[float | None, Field(description="As in compare_runs")] = None,
+        max_ids: Annotated[int, Field(ge=0, le=5000, description="Max sample ids listed per outcome group")] = 50,
+    ) -> dict[str, Any]:
+        """Compare several runs with one baseline on the samples they all share. P-values are Holm-adjusted for
+        the number of candidates. Also lists samples every run got right, every run got wrong, or that split them."""
+        def run() -> dict[str, Any]:
+            return compare_many_logs([load_run(r, store.resolve_log(r), costs) for r in [baseline, *candidates]],
+                                     score=score, confidence=confidence, n_resamples=n_resamples, seed=seed,
+                                     right_above=right_above, max_ids=max_ids)
+        return await thread(run)
 
     def _transcript(run: str, sample_id: str, epoch: int, max_chars: int) -> dict[str, Any]:
         log = store.resolve_log(run)
@@ -478,11 +535,13 @@ def build_server(settings: Settings | None = None) -> MCPServer:
     # ------------------------------------------------------------------ wire up
     apps.tool(resource_uri=DASHBOARD_URI, annotations=reads_logs)(get_results)
     apps.tool(resource_uri=DASHBOARD_URI, annotations=reads_logs)(compare_runs)
+    apps.tool(resource_uri=DASHBOARD_URI, annotations=reads_logs)(compare_many)
 
     server = MCPServer(name="inspect-ops", title="Inspect Eval Ops", version=__version__,
                        instructions=INSTRUCTIONS, extensions=[apps])
     server.add_tool(list_tasks, annotations=reads_local)
     server.add_tool(describe_task, annotations=loads_task)
+    server.add_tool(plan_eval, annotations=loads_task)
     server.add_tool(start_eval, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                                             idempotentHint=False, openWorldHint=True))
     server.add_tool(get_status, annotations=reads_local)

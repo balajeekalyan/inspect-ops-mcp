@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `plan_eval`: how many samples a comparison needs to detect a given score drop, what that costs, and
+  the smallest drop the dataset can detect.
+- `compare_many`: compare several runs with one baseline, with Holm-adjusted p-values.
+- `compare_runs` groups samples as both right, both wrong or flipped, reports results by epoch, and counts
+  matched, unmatched and errored samples for each run.
+- `compare_runs` warns when errors may have removed hard samples, when task versions differ, and when
+  samples with the same id have different content.
+
+### Changed
+- `compare_runs` uses an exact McNemar test and a Newcombe interval for right/wrong scores, and an exact
+  permutation test for other scores when feasible. Before, both were always simulated, so values shift slightly.
+- `significant` in `compare_runs` is now based on the p-value instead of the confidence interval.
+
+### Fixed
+- Symbols in the dashboard were garbled when the server ran on Windows.
+- `compare_runs` errors such as "the runs share no scored sample ids" now reach the client.
+
 ## [0.1.3] - 2026-12-24
 
 ### Fixed
